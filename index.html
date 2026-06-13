@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#0b0e14">
 <title>VoiceLoop — talk, don't type</title>
-<link rel="manifest" href='data:application/json,{"name":"VoiceLoop","short_name":"VoiceLoop","start_url":".","display":"standalone","background_color":"%230b0e14","theme_color":"%230b0e14"}'>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="VoiceLoop">
+<meta name="mobile-web-app-capable" content="yes">
 <style>
   :root{
     --ink:#0b0e14;
@@ -142,7 +148,10 @@
   <div class="empty" id="empty">
     <b>Tap the mic once. After that, it's all voice.</b>
     <div class="cmds">
-      <div class="cmd"><span class="say">“send now”</span><span class="does">sends everything you've said</span></div>
+      <div class="cmd"><span class="say">“send now”</span><span class="does">sends everything you've said to Claude</span></div>
+      <div class="cmd"><span class="say">“text … saying …”</span><span class="does">e.g. “text Mom saying running late” — pick a contact, then send</span></div>
+      <div class="cmd"><span class="say">“read my messages”</span><span class="does">reads your recent texts aloud (Android app build)</span></div>
+      <div class="cmd"><span class="say">“share that”</span><span class="does">shares the last reply to any app</span></div>
       <div class="cmd"><span class="say">“stop now”</span><span class="does">stops the voice / cancels what you were saying</span></div>
       <div class="cmd"><span class="say">“read now”</span><span class="does">reads the last reply again</span></div>
       <div class="cmd"><span class="say">“scratch that”</span><span class="does">erases what you've said so far, keep dictating</span></div>
@@ -203,11 +212,33 @@
     </div>
     <div class="toggle-row">
       <div>
+        <div class="lbl">Keep screen awake</div>
+        <div class="sub">Holds a wake lock so the loop keeps running while listening</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="wakeLock" checked><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div>
         <div class="lbl">Remember API key</div>
         <div class="sub">Saves the key on this device</div>
       </div>
       <label class="switch"><input type="checkbox" id="saveKey" checked><span class="slider"></span></label>
     </div>
+
+    <h2 style="margin-top:8px">Connect apps</h2>
+    <div class="field">
+      <label>Send messages via</label>
+      <select id="channelSel">
+        <option value="sms" selected>Texts / SMS</option>
+        <option value="whatsapp">WhatsApp</option>
+        <option value="email">Email</option>
+        <option value="share">Ask each time (share sheet)</option>
+      </select>
+      <div class="hint">When you say “text … saying …”, VoiceLoop opens this app with the message ready to send.</div>
+    </div>
+    <button class="btn" id="pickContactBtn" style="background:var(--panel);color:var(--text);border:1px solid var(--line);margin-bottom:12px">Test: pick a contact</button>
+    <div class="hint" id="connectStatus" style="margin-bottom:16px"></div>
+
     <button class="btn" id="closeSheet">Done</button>
   </div>
 </div>
@@ -244,7 +275,9 @@
     { re: /\b(stop now|stop talking|be quiet|shut up)[.!?]*\s*$/i, act: 'stop' },
     { re: /\b(read (it |that )?now|read (it|that)( back)?( again)?|say (it|that) again|repeat that)[.!?]*\s*$/i, act: 'read' },
     { re: /\b(scratch that|delete that|never ?mind|start over)[.!?]*\s*$/i, act: 'scratch' },
-    { re: /\b(new (chat|conversation)|clear (the )?(chat|conversation))[.!?]*\s*$/i, act: 'newchat' }
+    { re: /\b(new (chat|conversation)|clear (the )?(chat|conversation))[.!?]*\s*$/i, act: 'newchat' },
+    { re: /\b(read|check)( my)?( new)?( text)? messages?[.!?]*\s*$/i, act: 'readmsgs' },
+    { re: /\bshare (that|this|it|the (reply|answer|last( one)?))[.!?]*\s*$/i, act: 'share' }
   ];
   function matchCmd(text){
     for (const c of CMD){
@@ -279,6 +312,8 @@
       interimEl.textContent='';
       setState('listening','new chat — listening');
     }
+    if (act === 'readmsgs'){ speechSynthesis.cancel(); readMessages(); }
+    if (act === 'share'){ shareLast(); }
   }
 
   // ---------- speech recognition (always-on) ----------
@@ -308,7 +343,13 @@
             continue;
           }
 
-          if (cmd){
+          // "text Mom saying …" style commands win over plain dictation
+          const msgCmd = parseMessageCmd(t) || parseMessageCmd((buffer + ' ' + t).trim());
+          if (msgCmd){
+            buffer = ''; interimEl.textContent = '';
+            clearTimeout(pauseTimer);
+            sendMessage(msgCmd);
+          } else if (cmd){
             if (cmd.stripped) buffer = (buffer + ' ' + cmd.stripped).trim();
             runCmd(cmd.act);
           } else {
@@ -351,6 +392,7 @@
     if (!rec){ setState('idle','speech recognition not supported — use Chrome'); return; }
     micOn = true;
     try { rec.start(); } catch(e){}
+    acquireWakeLock();
     setState('listening','listening — say “send now” when ready');
   }
   function stopSession(){
@@ -358,6 +400,7 @@
     clearTimeout(pauseTimer);
     try { rec.stop(); } catch(e){}
     speechSynthesis.cancel();
+    releaseWakeLock();
     buffer=''; interimEl.textContent='';
     setState('idle','mic off — tap to start');
   }
@@ -449,6 +492,180 @@
     return d;
   }
 
+  // ---------- native bridge ----------
+  // When VoiceLoop runs inside the Capacitor Android wrapper (see
+  // native/README-ANDROID.md), window.VoiceLoopNative is injected and gives us
+  // real SMS read/send + a foreground service so the loop survives a locked
+  // screen. In a plain browser it's undefined and we fall back to deep links.
+  // Looked up lazily: native/web-bridge.js may set window.VoiceLoopNative after
+  // this script runs, so we re-check at each call site instead of caching once.
+  // The bridge also defines VoiceLoopNative on the plain web, where isNative()
+  // is false — in that case we use the richer web deep-link path below.
+  const native = () => (typeof window !== 'undefined' && window.VoiceLoopNative) || null;
+  const hasNative = () => { const n = native(); return !!(n && n.isNative && n.isNative()); };
+
+  // Inside the Capacitor wrapper, pull in the native bridge (which defines
+  // window.VoiceLoopNative). In a plain browser window.Capacitor is undefined,
+  // so we never request the file and never 404.
+  if (typeof window !== 'undefined' && window.Capacitor && !window.VoiceLoopNative){
+    const s = document.createElement('script'); s.src = 'web-bridge.js'; document.head.appendChild(s);
+  }
+
+  // ---------- messaging ----------
+  // "text Mom saying I'm running late", "message Dave that the meeting moved",
+  // "tell Sarah I'll call her", optionally "... on whatsapp" / "... by email".
+  const MSG_RE = /\b(?:send (?:a )?)?(?:text|txt|message|msg|sms|whatsapp|whats app|email|mail|tell)\s+(?:(?:a |an )?(?:text|message|msg|sms)\s+)?(?:to\s+)?(.+?)\s+(?:saying|that says|that|to say|:|,)\s+(.+?)\s*$/i;
+  // "tell Sarah I'll call her" — no explicit "saying" separator. Must start the
+  // utterance and name a person (not "me/us/you/…") so "tell me a joke" stays a
+  // normal question to Claude.
+  const TELL_RE = /^(?:tell)\s+(?!me\b|us\b|him\b|her\b|them\b|it\b|you\b|myself\b|yourself\b)(\S+)\s+(?:that\s+)?(.+?)\s*$/i;
+
+  function detectChannel(text){
+    if (/\bwhats ?app\b/i.test(text)) return 'whatsapp';
+    if (/\b(email|e-mail|mail)\b/i.test(text)) return 'email';
+    if (/\b(text|txt|sms)\b/i.test(text)) return 'sms';
+    return $('channelSel').value || 'sms';
+  }
+
+  function parseMessageCmd(text){
+    let m = text.match(MSG_RE);
+    if (!m) m = text.match(TELL_RE);
+    if (!m) return null;
+    let recipient = m[1].trim().replace(/[.,!?]+$/,'');
+    let bodyRaw = m[2].trim();
+    // strip a trailing "on whatsapp / by email / by text" channel hint from the body
+    const tail = bodyRaw.match(/\b(?:on|via|by|through)\s+(whats ?app|email|e-mail|mail|text|sms|imessage)\s*$/i);
+    if (tail) bodyRaw = bodyRaw.slice(0, tail.index).trim();
+    const channel = detectChannel(recipient + ' ' + (tail ? tail[0] : ''));
+    return { channel, recipient, body: bodyRaw };
+  }
+
+  // Resolve a recipient name to a phone/email using the native bridge first,
+  // then the web Contact Picker. Returns {name, tel, email} or null.
+  async function resolveRecipient(){
+    try {
+      if (hasNative() && native().pickContact){
+        const c = await native().pickContact();
+        if (c) return c;
+      }
+    } catch(e){}
+    try {
+      if (navigator.contacts && navigator.contacts.select){
+        const props = (await navigator.contacts.getProperties?.()) || ['name','tel','email'];
+        const picks = await navigator.contacts.select(
+          ['name','tel','email'].filter(p => props.includes(p)),
+          { multiple:false }
+        );
+        if (picks && picks[0]){
+          const c = picks[0];
+          return { name:(c.name&&c.name[0])||'', tel:(c.tel&&c.tel[0])||'', email:(c.email&&c.email[0])||'' };
+        }
+      }
+    } catch(e){}
+    return null;
+  }
+
+  function launch(url){
+    // open in the same tab so Android routes it to the target app
+    try { window.location.href = url; } catch(e){ window.open(url, '_blank'); }
+  }
+
+  async function sendMessage({channel, recipient, body}){
+    body = (body||'').trim();
+    if (!body){ setState(micOn?'listening':'idle','nothing to send'); return; }
+    addMsg('user', `📤 ${channel.toUpperCase()} → ${recipient||'(pick contact)'}: ${body}`);
+    setState('thinking','setting up your message…');
+
+    let contact = null;
+    // We need a destination for sms/whatsapp/email to a named person.
+    if (recipient){
+      contact = await resolveRecipient();
+    }
+    const tel = contact && contact.tel ? contact.tel.replace(/[^\d+]/g,'') : '';
+    const email = contact && contact.email ? contact.email : '';
+    const eb = encodeURIComponent(body);
+
+    try {
+      if (channel === 'sms' && hasNative() && native().sendSms && tel){
+        await native().sendSms(tel, body);                 // sends silently, even screen-off
+        spoke(`Sent your text to ${contact.name || recipient}.`);
+        return;
+      }
+      if (channel === 'sms'){
+        launch(tel ? `sms:${tel}?body=${eb}` : `sms:?body=${eb}`);
+      } else if (channel === 'whatsapp'){
+        launch(tel ? `https://wa.me/${tel.replace(/^\+/,'')}?text=${eb}` : `whatsapp://send?text=${eb}`);
+      } else if (channel === 'email'){
+        launch(`mailto:${email}?body=${eb}`);
+      } else { // share sheet — let the user pick the app
+        if (navigator.share){ await navigator.share({ text: body }); }
+        else launch(`sms:?body=${eb}`);
+      }
+      spoke(contact ? `Opening ${channel} to ${contact.name || recipient}. Tap send to confirm.`
+                    : `Opening ${channel} with your message. Pick who to send it to.`);
+    } catch(err){
+      addMsg('ai','⚠️ ' + err.message);
+      spoke('I could not open the messaging app: ' + err.message);
+    }
+  }
+
+  // speak a short confirmation, then return to listening
+  function spoke(text){ const el = addMsg('ai', text); lastReply = text; lastReplyEl = el; speak(text, el); }
+
+  // Read recent inbox messages aloud (native build only).
+  async function readMessages(){
+    if (!(hasNative() && native().listMessages)){
+      spoke('Reading your texts needs the VoiceLoop Android app. In the browser I can send messages but not read your inbox.');
+      return;
+    }
+    setState('thinking','reading your messages…');
+    try {
+      const msgs = await native().listMessages(5);
+      if (!msgs || !msgs.length){ spoke('No recent messages.'); return; }
+      const spoken = msgs.map(m => `From ${m.address || m.from || 'unknown'}: ${m.body}`).join('. … ');
+      spoke('Your latest messages. ' + spoken);
+    } catch(err){ spoke('Could not read messages: ' + err.message); }
+  }
+
+  function shareLast(){
+    const text = lastReply || buffer;
+    if (!text){ setState(micOn?'listening':'idle','nothing to share yet'); return; }
+    if (navigator.share){ navigator.share({ text }).catch(()=>{}); }
+    else launch(`sms:?body=${encodeURIComponent(text)}`);
+    setState(micOn?'listening':'idle','shared');
+  }
+
+  // Subscribe to incoming texts (native) and read them aloud as they arrive.
+  // The bridge may attach after load, so retry a few times then give up.
+  let smsSubscribed = false;
+  (function subscribeIncoming(tries){
+    if (smsSubscribed) return;
+    if (hasNative() && native().onIncomingSms){
+      smsSubscribed = true;
+      native().onIncomingSms((m) => {
+        if (!m) return;
+        const from = m.address || m.from || 'unknown';
+        addMsg('ai', `📩 ${from}: ${m.body}`);
+        speak(`New message from ${from}. ${m.body}`, null);
+      });
+      if (native().startListening) native().startListening();
+    } else if (tries > 0){
+      setTimeout(() => subscribeIncoming(tries - 1), 500);
+    }
+  })(6);
+
+  // ---------- wake lock (keep the loop alive while listening) ----------
+  let wakeLockRef = null;
+  async function acquireWakeLock(){
+    try {
+      if ($('wakeLock').checked && 'wakeLock' in navigator && !wakeLockRef){
+        wakeLockRef = await navigator.wakeLock.request('screen');
+        wakeLockRef.addEventListener('release', () => { wakeLockRef = null; });
+      }
+    } catch(e){}
+  }
+  function releaseWakeLock(){ try { wakeLockRef && wakeLockRef.release(); } catch(e){} wakeLockRef = null; }
+
   // ---------- settings ----------
   function openSheet(err){ $('sheet').classList.add('open'); $('keyErr').textContent = err||''; }
   $('settingsBtn').onclick = () => openSheet();
@@ -459,17 +676,56 @@
     store.set('vl_rate', $('rateSel').value);
     store.set('vl_len', $('lenSel').value);
     store.set('vl_auto', $('autoSend').checked ? '1':'');
+    store.set('vl_channel', $('channelSel').value);
+    store.set('vl_wake', $('wakeLock').checked ? '1':'');
+    if ($('wakeLock').checked) acquireWakeLock(); else releaseWakeLock();
     $('sheet').classList.remove('open');
   };
   const k = store.get('vl_key'); if (k){ apiKey = k; $('apiKey').value = k; }
   const rt = store.get('vl_rate'); if (rt) $('rateSel').value = rt;
   const ln = store.get('vl_len'); if (ln) $('lenSel').value = ln;
   if (store.get('vl_auto')) $('autoSend').checked = true;
+  const ch = store.get('vl_channel'); if (ch) $('channelSel').value = ch;
+  if (store.get('vl_wake') === '') $('wakeLock').checked = false;
 
-  // keep mic alive when returning to the tab
+  // "Test: pick a contact" — verifies messaging access on this device.
+  $('pickContactBtn').onclick = async () => {
+    const s = $('connectStatus');
+    s.textContent = 'Opening contact picker…';
+    if (hasNative()){ s.textContent = 'Running in the VoiceLoop Android app — full SMS read/send is available.'; }
+    const c = await resolveRecipient();
+    if (c) s.textContent = `Picked ${c.name||'contact'}${c.tel?(' · '+c.tel):''}. Messaging is ready.`;
+    else s.textContent = 'No contact picked. (The web Contact Picker is Chrome-on-Android only. The Android app build adds full access.)';
+  };
+
+  // keep mic + wake lock alive when returning to the tab
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && micOn){ try { rec.start(); } catch(e){} }
+    if (!document.hidden && micOn){ try { rec.start(); } catch(e){} acquireWakeLock(); }
   });
+
+  // ---------- PWA: service worker + launch actions + share target ----------
+  if ('serviceWorker' in navigator){
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));
+    navigator.serviceWorker.addEventListener?.('message', (e) => {
+      if (e.data && e.data.type === 'notification' && lastReply) speak(lastReply, lastReplyEl);
+    });
+  }
+
+  // Handle ?action=… shortcuts and shared text from other apps.
+  (function handleLaunch(){
+    const p = new URLSearchParams(location.search);
+    const action = p.get('action');
+    const shared = [p.get('shared_text'), p.get('shared_title'), p.get('shared_url')].filter(Boolean).join(' ').trim();
+    if (shared){
+      // Another app shared text TO VoiceLoop — show it and read it aloud.
+      const el = addMsg('ai', '📥 Shared: ' + shared);
+      lastReply = shared; lastReplyEl = el;
+      setTimeout(() => speak(shared, el), 300);
+    }
+    if (action === 'newchat') runCmd('newchat');
+    if (action === 'listen') setTimeout(startSession, 200);
+    if (action || shared){ history.replaceState(null,'',location.pathname); }
+  })();
 })();
 </script>
 </body>

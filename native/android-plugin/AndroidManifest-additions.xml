@@ -1,0 +1,61 @@
+<!--
+  AndroidManifest-additions.xml
+  =============================
+  These entries must be MERGED into the manifest that Capacitor generates at:
+      native/android/app/src/main/AndroidManifest.xml
+
+  This file is NOT auto-applied. After `npx cap add android`, open that generated
+  manifest and copy the blocks below into the matching sections (<manifest> for
+  the permissions, <application> for the service + receiver). Keep the existing
+  Capacitor entries intact.
+
+  The permissions are what actually unlock "read/send texts with the phone locked":
+    READ_SMS    -> listMessages() / reading the inbox
+    SEND_SMS    -> sendSms()
+    RECEIVE_SMS -> live incoming-SMS broadcast
+  plus FOREGROUND_SERVICE* + WAKE_LOCK + POST_NOTIFICATIONS so the service can run
+  with the screen off, and RECEIVE_BOOT_COMPLETED if you want listening to resume
+  after a reboot (optional — wire up a boot receiver if you need it).
+-->
+
+<!-- ============================================================= -->
+<!-- 1) Add INSIDE <manifest> ... </manifest>, before <application> -->
+<!-- ============================================================= -->
+
+<uses-permission android:name="android.permission.READ_SMS" />
+<uses-permission android:name="android.permission.SEND_SMS" />
+<uses-permission android:name="android.permission.RECEIVE_SMS" />
+
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<!-- Android 14+ (API 34) requires the typed foreground-service permission. -->
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+<uses-permission android:name="android.permission.WAKE_LOCK" />
+
+<!-- Android 13+ (API 33) runtime permission to show the service notification. -->
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+<!-- Optional: resume listening after a reboot (needs a boot receiver). -->
+<!-- <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /> -->
+
+
+<!-- ============================================================= -->
+<!-- 2) Add INSIDE the existing <application> ... </application>    -->
+<!-- ============================================================= -->
+
+<!-- Foreground service that keeps SMS listening + TTS alive with screen off. -->
+<service
+    android:name="com.voiceloop.app.VoiceLoopForegroundService"
+    android:exported="false"
+    android:foregroundServiceType="dataSync" />
+
+<!-- Manifest-declared SMS receiver: fires even if the app process was killed.
+     android.provider.Telephony.SMS_RECEIVED is a protected broadcast, so only
+     the system can send it; android:exported must be true to receive it. -->
+<receiver
+    android:name="com.voiceloop.app.SmsBroadcastReceiver"
+    android:exported="true"
+    android:permission="android.permission.BROADCAST_SMS">
+    <intent-filter android:priority="999">
+        <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+    </intent-filter>
+</receiver>
