@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<title>VoiceLoop — talk, don't type</title>
+<link rel="manifest" href='data:application/json,{"name":"VoiceLoop","short_name":"VoiceLoop","start_url":".","display":"standalone","background_color":"%230b0e14","theme_color":"%230b0e14"}'>
+<style>
+  :root{
+    --ink:#0b0e14;
+    --panel:#121723;
+    --line:#1f2736;
+    --text:#e8e6df;
+    --dim:#8a93a6;
+    --amber:#f5a524;   /* listening */
+    --teal:#3ddbb4;    /* speaking */
+    --violet:#8f7df0;  /* thinking */
+    --danger:#f2555a;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--ink);color:var(--text);
+    font-family:ui-rounded,'SF Pro Rounded',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden;
+    -webkit-tap-highlight-color:transparent;
+  }
+  header{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:calc(env(safe-area-inset-top,0px) + 14px) 18px 12px;
+    border-bottom:1px solid var(--line);flex-shrink:0;
+  }
+  .brand{font-weight:800;letter-spacing:.02em;font-size:17px}
+  .brand span{color:var(--amber)}
+  .icon-btn{
+    background:var(--panel);border:1px solid var(--line);color:var(--dim);
+    border-radius:10px;padding:7px 11px;font-size:13px;font-weight:600;
+    cursor:pointer;font-family:inherit;
+  }
+
+  #log{
+    flex:1;overflow-y:auto;padding:16px 16px 8px;
+    display:flex;flex-direction:column;gap:10px;
+    -webkit-overflow-scrolling:touch;
+  }
+  .msg{max-width:86%;padding:10px 14px;border-radius:16px;font-size:15px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word}
+  .msg.user{align-self:flex-end;background:#21314e;border-bottom-right-radius:4px}
+  .msg.ai{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:4px}
+  .msg.ai.speaking{border-color:var(--teal)}
+  .empty{
+    flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    color:var(--dim);text-align:center;padding:0 28px;gap:14px;
+  }
+  .empty b{color:var(--text);font-size:17px}
+  .cmds{display:flex;flex-direction:column;gap:8px;width:100%;max-width:340px}
+  .cmd{
+    display:flex;align-items:center;gap:12px;background:var(--panel);
+    border:1px solid var(--line);border-radius:12px;padding:10px 14px;text-align:left;
+  }
+  .cmd .say{font-weight:800;color:var(--amber);font-size:14px;white-space:nowrap}
+  .cmd .does{font-size:13px;line-height:1.4}
+
+  #stage{
+    flex-shrink:0;display:flex;flex-direction:column;align-items:center;
+    padding:10px 16px calc(env(safe-area-inset-bottom,0px) + 22px);
+    gap:10px;border-top:1px solid var(--line);
+  }
+  #status{font-size:13px;color:var(--dim);min-height:18px;font-weight:600;letter-spacing:.02em;text-align:center}
+  #interim{
+    font-size:15px;color:var(--text);min-height:22px;max-width:92%;
+    text-align:center;opacity:.9;font-style:italic;
+  }
+  #orbwrap{position:relative;width:104px;height:104px;display:flex;align-items:center;justify-content:center}
+  .ring{position:absolute;inset:0;border-radius:50%;border:2px solid transparent;opacity:0;pointer-events:none}
+  #orb{
+    width:84px;height:84px;border-radius:50%;cursor:pointer;
+    background:var(--panel);border:2px solid var(--line);
+    display:flex;align-items:center;justify-content:center;
+    transition:transform .12s ease,border-color .25s,background .25s;
+    touch-action:manipulation;
+  }
+  #orb:active{transform:scale(.93)}
+  #orb svg{width:34px;height:34px;fill:var(--dim);transition:fill .25s}
+
+  body[data-state="listening"] #orb{border-color:var(--amber);background:#1d1709}
+  body[data-state="listening"] #orb svg{fill:var(--amber)}
+  body[data-state="listening"] .ring{border-color:var(--amber);animation:pulse 1.6s ease-out infinite}
+  body[data-state="listening"] .ring:nth-child(2){animation-delay:.5s}
+  body[data-state="thinking"] #orb{border-color:var(--violet);animation:breathe 1.4s ease-in-out infinite}
+  body[data-state="thinking"] #orb svg{fill:var(--violet)}
+  body[data-state="speaking"] #orb{border-color:var(--teal);background:#0a1f1a}
+  body[data-state="speaking"] #orb svg{fill:var(--teal)}
+  body[data-state="speaking"] .ring{border-color:var(--teal);animation:pulse 1.2s ease-out infinite}
+
+  @keyframes pulse{0%{transform:scale(.85);opacity:.7}100%{transform:scale(1.5);opacity:0}}
+  @keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+  @media (prefers-reduced-motion:reduce){.ring,#orb{animation:none!important}}
+
+  #sheet{position:fixed;inset:0;background:rgba(5,7,12,.72);display:none;align-items:flex-end;z-index:20}
+  #sheet.open{display:flex}
+  .sheet-card{
+    background:var(--panel);width:100%;border-radius:20px 20px 0 0;
+    padding:20px 20px calc(env(safe-area-inset-bottom,0px) + 24px);
+    border-top:1px solid var(--line);max-height:80vh;overflow-y:auto;
+  }
+  .sheet-card h2{font-size:16px;margin-bottom:14px}
+  .field{margin-bottom:16px}
+  .field label{display:block;font-size:12px;color:var(--dim);font-weight:700;margin-bottom:6px;letter-spacing:.04em;text-transform:uppercase}
+  .field input,.field select{
+    width:100%;background:var(--ink);border:1px solid var(--line);color:var(--text);
+    border-radius:10px;padding:11px 12px;font-size:15px;font-family:inherit;
+  }
+  .field input:focus,.field select:focus{outline:none;border-color:var(--amber)}
+  .hint{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.45}
+  .row{display:flex;gap:10px}
+  .row .field{flex:1}
+  .btn{
+    width:100%;background:var(--amber);color:#1a1102;border:none;border-radius:12px;
+    padding:13px;font-size:15px;font-weight:800;cursor:pointer;font-family:inherit;
+  }
+  .toggle-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+  .toggle-row .lbl{font-size:14px;font-weight:600}
+  .toggle-row .sub{font-size:12px;color:var(--dim)}
+  .switch{position:relative;width:48px;height:28px;flex-shrink:0}
+  .switch input{opacity:0;width:0;height:0}
+  .slider{position:absolute;inset:0;background:var(--line);border-radius:14px;cursor:pointer;transition:.2s}
+  .slider:before{content:"";position:absolute;width:22px;height:22px;left:3px;top:3px;background:var(--dim);border-radius:50%;transition:.2s}
+  .switch input:checked + .slider{background:var(--teal)}
+  .switch input:checked + .slider:before{transform:translateX(20px);background:#06281f}
+  .err{color:var(--danger);font-size:13px;margin-top:4px}
+</style>
+</head>
+<body data-state="idle">
+
+<header>
+  <div class="brand">Voice<span>Loop</span></div>
+  <button class="icon-btn" id="settingsBtn">⚙︎ Settings</button>
+</header>
+
+<div id="log">
+  <div class="empty" id="empty">
+    <b>Tap the mic once. After that, it's all voice.</b>
+    <div class="cmds">
+      <div class="cmd"><span class="say">“send now”</span><span class="does">sends everything you've said</span></div>
+      <div class="cmd"><span class="say">“stop now”</span><span class="does">stops the voice / cancels what you were saying</span></div>
+      <div class="cmd"><span class="say">“read now”</span><span class="does">reads the last reply again</span></div>
+      <div class="cmd"><span class="say">“scratch that”</span><span class="does">erases what you've said so far, keep dictating</span></div>
+      <div class="cmd"><span class="say">“new chat”</span><span class="does">clears the conversation</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="stage">
+  <div id="interim"></div>
+  <div id="status">tap the mic once to start</div>
+  <div id="orbwrap">
+    <div class="ring"></div>
+    <div class="ring"></div>
+    <button id="orb" aria-label="Microphone">
+      <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+    </button>
+  </div>
+</div>
+
+<div id="sheet">
+  <div class="sheet-card">
+    <h2>Settings</h2>
+    <div class="field">
+      <label>Anthropic API key</label>
+      <input type="password" id="apiKey" placeholder="sk-ant-...">
+      <div class="hint">Get one at console.anthropic.com. Stored only on this device.</div>
+      <div class="err" id="keyErr"></div>
+    </div>
+    <div class="field">
+      <label>Voice</label>
+      <select id="voiceSel"></select>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>Speed</label>
+        <select id="rateSel">
+          <option value="0.85">Slow</option>
+          <option value="1" selected>Normal</option>
+          <option value="1.2">Fast</option>
+          <option value="1.5">Faster</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Replies</label>
+        <select id="lenSel">
+          <option value="short" selected>Short (spoken)</option>
+          <option value="full">Full length</option>
+        </select>
+      </div>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="lbl">Auto-send on pause</div>
+        <div class="sub">Off = only “send now” sends (best for long dictation)</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="autoSend"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="lbl">Remember API key</div>
+        <div class="sub">Saves the key on this device</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="saveKey" checked><span class="slider"></span></label>
+    </div>
+    <button class="btn" id="closeSheet">Done</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const body = document.body;
+  const log = $('log'), statusEl = $('status'), interimEl = $('interim');
+
+  // ---------- state ----------
+  let messages = [];
+  let apiKey = '';
+  let micOn = false;        // user wants the mic alive (always-on session)
+  let mode = 'idle';        // idle | listening | thinking | speaking
+  let buffer = '';          // dictation accumulated since last send
+  let lastReply = '';
+  let lastReplyEl = null;
+  let currentUtterance = null;
+
+  const store = {
+    get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+    set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} },
+    del(k){ try{ localStorage.removeItem(k); }catch(e){} }
+  };
+
+  function setState(s, msg){ mode = s; body.dataset.state = s; if (msg !== undefined) statusEl.textContent = msg; }
+  function showBuffer(extra){ interimEl.textContent = (buffer + ' ' + (extra||'')).trim(); }
+
+  // ---------- voice commands ----------
+  // matches command at the END of an utterance, tolerant of punctuation
+  const CMD = [
+    { re: /\b(send (it )?now|send that|send it)[.!?]*\s*$/i, act: 'send'  },
+    { re: /\b(stop now|stop talking|be quiet|shut up)[.!?]*\s*$/i, act: 'stop' },
+    { re: /\b(read (it |that )?now|read (it|that)( back)?( again)?|say (it|that) again|repeat that)[.!?]*\s*$/i, act: 'read' },
+    { re: /\b(scratch that|delete that|never ?mind|start over)[.!?]*\s*$/i, act: 'scratch' },
+    { re: /\b(new (chat|conversation)|clear (the )?(chat|conversation))[.!?]*\s*$/i, act: 'newchat' }
+  ];
+  function matchCmd(text){
+    for (const c of CMD){
+      const m = text.match(c.re);
+      if (m) return { act: c.act, stripped: text.replace(c.re,'').trim() };
+    }
+    return null;
+  }
+  function runCmd(act){
+    if (act === 'send'){
+      const t = buffer.trim(); buffer = ''; interimEl.textContent = '';
+      if (t) send(t); else setState('listening','nothing to send — keep talking');
+    }
+    if (act === 'stop'){
+      speechSynthesis.cancel();
+      buffer = ''; interimEl.textContent = '';
+      setState('listening','stopped — listening');
+    }
+    if (act === 'read'){
+      speechSynthesis.cancel();
+      if (lastReply) speak(lastReply, lastReplyEl);
+      else setState('listening','nothing to read yet');
+    }
+    if (act === 'scratch'){
+      buffer = ''; interimEl.textContent = '';
+      setState('listening','scratched — keep talking');
+    }
+    if (act === 'newchat'){
+      speechSynthesis.cancel();
+      messages = []; buffer=''; lastReply=''; lastReplyEl=null;
+      log.querySelectorAll('.msg').forEach(m=>m.remove());
+      interimEl.textContent='';
+      setState('listening','new chat — listening');
+    }
+  }
+
+  // ---------- speech recognition (always-on) ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  let pauseTimer = null;
+
+  if (SR){
+    rec = new SR();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = true;
+
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++){
+        const t = e.results[i][0].transcript.trim();
+        if (!t) continue;
+
+        if (e.results[i].isFinal){
+          const cmd = matchCmd(t);
+
+          // While the AI is talking or thinking: ONLY obey commands,
+          // ignore everything else (it's probably the TTS echo or chatter)
+          if (mode === 'speaking' || mode === 'thinking'){
+            if (cmd && (cmd.act === 'stop' || cmd.act === 'read' || cmd.act === 'newchat')) runCmd(cmd.act);
+            continue;
+          }
+
+          if (cmd){
+            if (cmd.stripped) buffer = (buffer + ' ' + cmd.stripped).trim();
+            runCmd(cmd.act);
+          } else {
+            buffer = (buffer + ' ' + t).trim();
+            showBuffer();
+            armAutoSend();
+          }
+        } else {
+          interim += t + ' ';
+          // fast path: catch "stop now" in interim while speaking
+          if (mode === 'speaking' && /\bstop now\b/i.test(interim)) runCmd('stop');
+        }
+      }
+      if (mode === 'listening' && interim) showBuffer(interim);
+    };
+
+    rec.onerror = e => {
+      if (e.error === 'not-allowed'){
+        micOn = false;
+        setState('idle','mic blocked — allow microphone in browser settings');
+      }
+      // 'no-speech' and 'aborted' are normal in continuous mode; onend restarts
+    };
+
+    // continuous recognition times out periodically — restart while session is on
+    rec.onend = () => {
+      if (micOn){ try { rec.start(); } catch(e){ setTimeout(()=>{ try{rec.start();}catch(_){}} , 400); } }
+    };
+  }
+
+  function armAutoSend(){
+    clearTimeout(pauseTimer);
+    if (!$('autoSend').checked) return;
+    pauseTimer = setTimeout(()=>{
+      if (mode === 'listening' && buffer.trim()) runCmd('send');
+    }, 2200);
+  }
+
+  function startSession(){
+    if (!rec){ setState('idle','speech recognition not supported — use Chrome'); return; }
+    micOn = true;
+    try { rec.start(); } catch(e){}
+    setState('listening','listening — say “send now” when ready');
+  }
+  function stopSession(){
+    micOn = false;
+    clearTimeout(pauseTimer);
+    try { rec.stop(); } catch(e){}
+    speechSynthesis.cancel();
+    buffer=''; interimEl.textContent='';
+    setState('idle','mic off — tap to start');
+  }
+
+  // orb = master on/off (also stops speech immediately)
+  $('orb').onclick = () => { micOn ? stopSession() : startSession(); };
+
+  // ---------- speech synthesis ----------
+  let voices = [];
+  function loadVoices(){
+    voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith((navigator.language||'en').slice(0,2)) || v.lang.startsWith('en'));
+    if (!voices.length) voices = speechSynthesis.getVoices();
+    const sel = $('voiceSel');
+    sel.innerHTML = voices.map((v,i)=>`<option value="${i}">${v.name}${v.default?' (default)':''}</option>`).join('');
+    const saved = store.get('vl_voice');
+    if (saved && voices[saved]) sel.value = saved;
+  }
+  speechSynthesis.onvoiceschanged = loadVoices;
+  loadVoices();
+
+  function speak(text, el){
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text.replace(/[*_#`>]/g,''));
+    currentUtterance = u;
+    const v = voices[$('voiceSel').value];
+    if (v) u.voice = v;
+    u.rate = parseFloat($('rateSel').value);
+    setState('speaking','speaking — say “stop now” to interrupt');
+    if (el) el.classList.add('speaking');
+    u.onend = u.onerror = () => {
+      if (el) el.classList.remove('speaking');
+      if (currentUtterance !== u) return;
+      buffer = ''; interimEl.textContent='';
+      if (micOn) setState('listening','listening — just talk');
+      else setState('idle','tap mic to start');
+    };
+    speechSynthesis.speak(u);
+  }
+
+  // ---------- chat ----------
+  async function send(text){
+    addMsg('user', text);
+    messages.push({role:'user', content:text});
+    if (!apiKey){ openSheet('Add your API key to get replies'); setState(micOn?'listening':'idle'); return; }
+    clearTimeout(pauseTimer);
+    setState('thinking','thinking…');
+    try {
+      const sys = $('lenSel').value === 'short'
+        ? 'You are a hands-free voice assistant. Replies are read aloud by text-to-speech, so keep them conversational, plain-text (no markdown, no lists), and brief — a few sentences unless the user asks for more.'
+        : 'Your replies are read aloud by text-to-speech, so use plain conversational text without markdown formatting.';
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version':'2023-06-01',
+          'anthropic-dangerous-direct-browser-access':'true'
+        },
+        body: JSON.stringify({
+          model:'claude-sonnet-4-6',
+          max_tokens: $('lenSel').value==='short'?300:1024,
+          system: sys,
+          messages: messages.slice(-20)
+        })
+      });
+      if (!res.ok){
+        const err = await res.json().catch(()=>({}));
+        throw new Error(err?.error?.message || ('HTTP ' + res.status));
+      }
+      const data = await res.json();
+      const reply = (data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim() || '(empty reply)';
+      messages.push({role:'assistant', content:reply});
+      lastReply = reply;
+      lastReplyEl = addMsg('ai', reply);
+      speak(reply, lastReplyEl);
+    } catch(err){
+      addMsg('ai', '⚠️ ' + err.message);
+      speak('Sorry, there was an error: ' + err.message);
+    }
+  }
+
+  function addMsg(role, text){
+    const e = $('empty'); if (e) e.remove();
+    const d = document.createElement('div');
+    d.className = 'msg ' + role;
+    d.textContent = text;
+    log.appendChild(d);
+    log.scrollTop = log.scrollHeight;
+    return d;
+  }
+
+  // ---------- settings ----------
+  function openSheet(err){ $('sheet').classList.add('open'); $('keyErr').textContent = err||''; }
+  $('settingsBtn').onclick = () => openSheet();
+  $('closeSheet').onclick = () => {
+    apiKey = $('apiKey').value.trim();
+    if ($('saveKey').checked && apiKey) store.set('vl_key', apiKey); else store.del('vl_key');
+    store.set('vl_voice', $('voiceSel').value);
+    store.set('vl_rate', $('rateSel').value);
+    store.set('vl_len', $('lenSel').value);
+    store.set('vl_auto', $('autoSend').checked ? '1':'');
+    $('sheet').classList.remove('open');
+  };
+  const k = store.get('vl_key'); if (k){ apiKey = k; $('apiKey').value = k; }
+  const rt = store.get('vl_rate'); if (rt) $('rateSel').value = rt;
+  const ln = store.get('vl_len'); if (ln) $('lenSel').value = ln;
+  if (store.get('vl_auto')) $('autoSend').checked = true;
+
+  // keep mic alive when returning to the tab
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && micOn){ try { rec.start(); } catch(e){} }
+  });
+})();
+</script>
+</body>
+</html>
