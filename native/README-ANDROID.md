@@ -17,6 +17,37 @@ Nothing in the original repo is modified. The web app is bundled, not edited.
 
 ---
 
+## Quick start (one command)
+
+```bash
+cd native
+bash setup.sh        # or: npm run setup
+```
+
+`setup.sh` does the whole project setup for you — it checks prerequisites,
+runs `npm install`, stages the web app into `www/` (including the PWA's
+`manifest.webmanifest`, `sw.js`, and `icons/` when present), generates the
+Android project (`npx cap add android`), installs the custom SMS plugin
+(copies the Java sources, registers `SmsPlugin` in `MainActivity.java`,
+merges the manifest additions), and runs `npx cap sync android`.
+
+It is **idempotent**: re-run it any time (e.g. after editing `../index.html`)
+and it only does what is still needed.
+
+Then build and install:
+
+```bash
+npx cap open android        # Android Studio: pick device, press Run
+# — or, fully on the command line (needs Android SDK + JDK 17):
+npm run build:apk           # cd android && ./gradlew assembleDebug
+npm run install:device      # adb install -r the debug APK
+```
+
+Sections 1–4 below describe what `setup.sh` automates, kept as a manual
+reference. For a **signed release APK** see section 5.
+
+---
+
 ## 0. Honest expectations / limitations
 
 - **Sideloading / personal use only.** Google Play restricts the `READ_SMS` /
@@ -57,7 +88,11 @@ on Windows).
 
 ---
 
-## 2. One-time project setup
+## 2. One-time project setup (manual reference — `setup.sh` does all of this)
+
+> Everything in this section and section 3 is automated by
+> `bash setup.sh` (see *Quick start* above). Read on only if you want to do
+> it by hand or understand what the script does.
 
 All commands are run **from inside this `native/` directory.**
 
@@ -73,7 +108,9 @@ npm install
 mkdir -p www
 cp ../index.html ./www/index.html
 cp ./web-bridge.js ./www/web-bridge.js
-# (optional) if you add more web assets later, copy them into www/ too.
+# setup.sh also copies ../manifest.webmanifest, ../sw.js and ../icons/ when
+# they exist, so the wrapped app matches the PWA. Do the same here if you
+# stage by hand, and copy any future web assets into www/ too.
 ```
 
 > **Wiring the bridge into the UI — already automatic.**
@@ -95,7 +132,12 @@ npx cap sync android
 
 ---
 
-## 3. Install the custom SMS plugin into the Android project
+## 3. Install the custom SMS plugin into the Android project (manual reference)
+
+> `setup.sh` performs all four steps below automatically and idempotently
+> (it derives the package path from the `.java` files, injects the
+> `registerPlugin` call, and merges the manifest entries, skipping anything
+> already in place).
 
 `npx cap add android` scaffolds a standard project but does **not** know about
 our custom plugin. Wire it in once:
@@ -256,11 +298,11 @@ behaviour.
 
 ## 7. Updating the app later
 
-1. Re-copy the web app if `index.html` changed:
-   `cp ../index.html ./www/index.html`
-2. `npx cap sync android`
-3. Bump `versionCode` / `versionName` in `native/android/app/build.gradle`.
-4. Rebuild the signed APK (§5c) with the **same** keystore and reinstall.
+1. Re-run `bash setup.sh` — it restages `www/` from the repo root and re-syncs
+   the Android project (steps it already did are skipped).
+   (Manual equivalent: `cp ../index.html ./www/index.html && npx cap sync android`.)
+2. Bump `versionCode` / `versionName` in `native/android/app/build.gradle`.
+3. Rebuild the signed APK (§5c) with the **same** keystore and reinstall.
 
 ---
 
@@ -268,7 +310,8 @@ behaviour.
 
 | File | Role |
 |------|------|
-| `package.json` | Capacitor deps + helper scripts |
+| `setup.sh` | one-command, idempotent project setup (everything up to opening Android Studio) |
+| `package.json` | Capacitor deps + helper scripts (`setup`, `build:apk`, `install:device`, …) |
 | `capacitor.config.ts` | appId, appName, `webDir: www`, Anthropic allow-nav |
 | `web-bridge.js` | `window.VoiceLoopNative` shim; native SMS or web fallback |
 | `android-plugin/SmsPlugin.java` | `Sms` Capacitor plugin: send/list/listen + permissions |

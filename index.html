@@ -44,6 +44,20 @@
     border-radius:10px;padding:7px 11px;font-size:13px;font-weight:600;
     cursor:pointer;font-family:inherit;
   }
+  .hdr-actions{display:flex;gap:8px;align-items:center}
+  #installBtn{color:var(--amber);border-color:var(--amber)}
+
+  #typebar{display:flex;gap:8px;width:100%;max-width:520px}
+  #typebar[hidden]{display:none}
+  #typebar input{
+    flex:1;background:var(--panel);border:1px solid var(--line);color:var(--text);
+    border-radius:12px;padding:11px 12px;font-size:15px;font-family:inherit;min-width:0;
+  }
+  #typebar input:focus{outline:none;border-color:var(--amber)}
+  #typebar button{
+    background:var(--amber);border:none;color:#1a1102;font-weight:800;
+    border-radius:12px;padding:0 16px;cursor:pointer;font-family:inherit;font-size:14px;
+  }
 
   #log{
     flex:1;overflow-y:auto;padding:16px 16px 8px;
@@ -141,7 +155,11 @@
 
 <header>
   <div class="brand">Voice<span>Loop</span></div>
-  <button class="icon-btn" id="settingsBtn">⚙︎ Settings</button>
+  <div class="hdr-actions">
+    <button class="icon-btn" id="installBtn" hidden>⬇ Install</button>
+    <button class="icon-btn" id="kbBtn" aria-label="Type instead of talk">⌨︎</button>
+    <button class="icon-btn" id="settingsBtn">⚙︎ Settings</button>
+  </div>
 </header>
 
 <div id="log">
@@ -169,6 +187,10 @@
     <button id="orb" aria-label="Microphone">
       <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
     </button>
+  </div>
+  <div id="typebar" hidden>
+    <input id="typeInput" type="text" placeholder="Type a message… (or “text Mom saying hi”)" autocomplete="off">
+    <button id="typeSend">Send</button>
   </div>
 </div>
 
@@ -258,6 +280,7 @@
   let lastReply = '';
   let lastReplyEl = null;
   let currentUtterance = null;
+  let pendingSend = null;    // {tel, body, name} awaiting "yes, send it" (native SMS only)
 
   const store = {
     get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
@@ -266,7 +289,40 @@
   };
 
   function setState(s, msg){ mode = s; body.dataset.state = s; if (msg !== undefined) statusEl.textContent = msg; }
-  function showBuffer(extra){ interimEl.textContent = (buffer + ' ' + (extra||'')).trim(); }
+  function showBuffer(extra){ interimEl.textContent = mergeDictation(buffer, extra||''); }
+
+  // --- Android-tolerant dictation merging ---
+  // Android's recognizer often re-delivers the same CUMULATIVE transcript as
+  // repeated interim/final results ("you" → "you connect" → "you connect to…"),
+  // so naive appending turns it into "you you connect you connect to…".
+  // Merge on maximum word overlap instead, and drop exact re-deliveries.
+  const normWords = s => s.toLowerCase().replace(/[^\p{L}\p{N}']+/gu,' ').trim().split(/\s+/).filter(Boolean);
+  function mergeDictation(base, addition){
+    base = (base||'').trim(); addition = (addition||'').trim();
+    if (!base) return addition;
+    if (!addition) return base;
+    const bw = normWords(base), aw = normWords(addition);
+    let k = Math.min(bw.length, aw.length);
+    while (k > 0 && bw.slice(bw.length - k).join(' ') !== aw.slice(0, k).join(' ')) k--;
+    if (k >= aw.length) return base;                 // addition is a pure repeat
+    const tail = addition.split(/\s+/).slice(k).join(' ');
+    return (base + ' ' + tail).trim();
+  }
+  let lastFinal = { text:'', at:0 };                 // dedupe re-delivered finals
+
+  // conversation survives closing the app (cleared by "new chat")
+  function saveChat(){ store.set('vl_chat', JSON.stringify(messages.slice(-40))); }
+  function restoreChat(){
+    try {
+      const saved = JSON.parse(store.get('vl_chat') || '[]');
+      if (!Array.isArray(saved) || !saved.length) return;
+      messages = saved;
+      for (const m of saved){
+        const el = addMsg(m.role === 'user' ? 'user' : 'ai', m.content);
+        if (m.role === 'assistant'){ lastReply = m.content; lastReplyEl = el; }
+      }
+    } catch(e){}
+  }
 
   // ---------- voice commands ----------
   // matches command at the END of an utterance, tolerant of punctuation
@@ -307,10 +363,11 @@
     }
     if (act === 'newchat'){
       speechSynthesis.cancel();
-      messages = []; buffer=''; lastReply=''; lastReplyEl=null;
+      messages = []; buffer=''; lastReply=''; lastReplyEl=null; pendingSend=null;
+      store.del('vl_chat');
       log.querySelectorAll('.msg').forEach(m=>m.remove());
       interimEl.textContent='';
-      setState('listening','new chat — listening');
+      setState(micOn?'listening':'idle', micOn?'new chat — listening':'new chat');
     }
     if (act === 'readmsgs'){ speechSynthesis.cancel(); readMessages(); }
     if (act === 'share'){ shareLast(); }
@@ -334,6 +391,28 @@
         if (!t) continue;
 
         if (e.results[i].isFinal){
+          // Android re-delivers identical finals; process each phrase once.
+          const tNorm = normWords(t).join(' ');
+          const now = Date.now();
+          if (tNorm && tNorm === lastFinal.text && now - lastFinal.at < 5000) continue;
+          lastFinal = { text: tNorm, at: now };
+
+          // Awaiting "yes, send it" for a silent native SMS — handle before
+          // anything else (the confirmation prompt itself is still speaking).
+          if (pendingSend){
+            if (/\b(yes|yeah|yep|send (it|now)|confirm|go ahead|do it)\b/i.test(t)){
+              const p = pendingSend; pendingSend = null;
+              speechSynthesis.cancel();
+              native().sendSms(p.tel, p.body)
+                .then(() => spoke(`Sent your text to ${p.name}.`))
+                .catch(err => spoke('Could not send: ' + err.message));
+            } else if (/\b(no|nope|cancel|never ?mind|don'?t|stop)\b/i.test(t)){
+              pendingSend = null; speechSynthesis.cancel();
+              spoke('Okay, cancelled.');
+            }
+            continue;
+          }
+
           const cmd = matchCmd(t);
 
           // While the AI is talking or thinking: ONLY obey commands,
@@ -344,21 +423,22 @@
           }
 
           // "text Mom saying …" style commands win over plain dictation
-          const msgCmd = parseMessageCmd(t) || parseMessageCmd((buffer + ' ' + t).trim());
+          const msgCmd = parseMessageCmd(t) || parseMessageCmd(mergeDictation(buffer, t));
           if (msgCmd){
             buffer = ''; interimEl.textContent = '';
             clearTimeout(pauseTimer);
             sendMessage(msgCmd);
           } else if (cmd){
-            if (cmd.stripped) buffer = (buffer + ' ' + cmd.stripped).trim();
+            if (cmd.stripped) buffer = mergeDictation(buffer, cmd.stripped);
             runCmd(cmd.act);
           } else {
-            buffer = (buffer + ' ' + t).trim();
+            buffer = mergeDictation(buffer, t);
             showBuffer();
             armAutoSend();
           }
         } else {
-          interim += t + ' ';
+          // overlap-merge: Android interim snapshots repeat the whole phrase
+          interim = mergeDictation(interim, t);
           // fast path: catch "stop now" in interim while speaking
           if (mode === 'speaking' && /\bstop now\b/i.test(interim)) runCmd('stop');
         }
@@ -367,9 +447,16 @@
     };
 
     rec.onerror = e => {
-      if (e.error === 'not-allowed'){
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed'){
         micOn = false;
-        setState('idle','mic blocked — allow microphone in browser settings');
+        setState('idle','mic blocked — allow microphone in browser settings, or type instead (⌨︎)');
+        $('typebar').hidden = false;
+      } else if (e.error === 'audio-capture'){
+        micOn = false;
+        setState('idle','no microphone found — plug one in, or type instead (⌨︎)');
+        $('typebar').hidden = false;
+      } else if (e.error === 'network'){
+        statusEl.textContent = 'speech needs a network connection — retrying…';
       }
       // 'no-speech' and 'aborted' are normal in continuous mode; onend restarts
     };
@@ -389,7 +476,16 @@
   }
 
   function startSession(){
-    if (!rec){ setState('idle','speech recognition not supported — use Chrome'); return; }
+    if (!rec){
+      setState('idle','voice input needs Chrome — type below instead');
+      $('typebar').hidden = false; $('typeInput').focus();
+      return;
+    }
+    if (!window.isSecureContext){
+      setState('idle','microphone needs HTTPS (or localhost) — type below instead');
+      $('typebar').hidden = false;
+      return;
+    }
     micOn = true;
     try { rec.start(); } catch(e){}
     acquireWakeLock();
@@ -444,6 +540,7 @@
   async function send(text){
     addMsg('user', text);
     messages.push({role:'user', content:text});
+    saveChat();
     if (!apiKey){ openSheet('Add your API key to get replies'); setState(micOn?'listening':'idle'); return; }
     clearTimeout(pauseTimer);
     setState('thinking','thinking…');
@@ -473,6 +570,7 @@
       const data = await res.json();
       const reply = (data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim() || '(empty reply)';
       messages.push({role:'assistant', content:reply});
+      saveChat();
       lastReply = reply;
       lastReplyEl = addMsg('ai', reply);
       speak(reply, lastReplyEl);
@@ -587,8 +685,10 @@
 
     try {
       if (channel === 'sms' && hasNative() && native().sendSms && tel){
-        await native().sendSms(tel, body);                 // sends silently, even screen-off
-        spoke(`Sent your text to ${contact.name || recipient}.`);
+        // Native sends go out silently (even screen-off), so always confirm
+        // by voice first — "yes, send it" / "cancel".
+        pendingSend = { tel, body, name: (contact && contact.name) || recipient || tel };
+        spoke(`Ready to text ${pendingSend.name}: ${body}. Say “yes, send it” — or “cancel”.`);
         return;
       }
       if (channel === 'sms'){
@@ -702,6 +802,52 @@
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && micOn){ try { rec.start(); } catch(e){} acquireWakeLock(); }
   });
+
+  // ---------- typed input (works without a mic: Firefox, desktop, quiet rooms) ----------
+  $('kbBtn').onclick = () => {
+    const tb = $('typebar');
+    tb.hidden = !tb.hidden;
+    if (!tb.hidden) $('typeInput').focus();
+  };
+  function submitTyped(){
+    const v = $('typeInput').value.trim();
+    if (!v) return;
+    $('typeInput').value = '';
+    // typed "yes"/"cancel" answers a pending SMS confirmation too
+    if (pendingSend){
+      if (/^(y|yes|yeah|send)/i.test(v)){
+        const p = pendingSend; pendingSend = null;
+        native().sendSms(p.tel, p.body)
+          .then(() => spoke(`Sent your text to ${p.name}.`))
+          .catch(err => spoke('Could not send: ' + err.message));
+      } else { pendingSend = null; spoke('Okay, cancelled.'); }
+      return;
+    }
+    const msgCmd = parseMessageCmd(v);
+    if (msgCmd){ sendMessage(msgCmd); return; }
+    send(v);
+  }
+  $('typeSend').onclick = submitTyped;
+  $('typeInput').addEventListener('keydown', e => { if (e.key === 'Enter') submitTyped(); });
+  // no speech support at all? open the typebar by default
+  if (!SR){ $('typebar').hidden = false; statusEl.textContent = 'voice input needs Chrome — type below instead'; }
+
+  // ---------- one-tap install ----------
+  let installEvt = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); installEvt = e; $('installBtn').hidden = false;
+  });
+  $('installBtn').onclick = async () => {
+    if (!installEvt) return;
+    installEvt.prompt();
+    try { await installEvt.userChoice; } catch(e){}
+    installEvt = null; $('installBtn').hidden = true;
+  };
+  window.addEventListener('appinstalled', () => { installEvt = null; $('installBtn').hidden = true; });
+
+  // ---------- restore conversation + first-run nudge ----------
+  restoreChat();
+  if (!apiKey) statusEl.textContent = 'first time? tap ⚙︎ Settings and add your API key';
 
   // ---------- PWA: service worker + launch actions + share target ----------
   if ('serviceWorker' in navigator){

@@ -9,7 +9,7 @@ Single-file web app + an optional native Android wrapper. No build step for the 
 - **Always-on voice loop** — one tap to start the mic, then talk naturally. Use voice commands to control everything.
 - **Voice commands** (say these anytime):
   - “send now” — sends your dictation to Claude and gets a reply
-  - **“text Mom saying I'm running late”** — composes a message and opens your texting app (or sends it silently in the Android app build)
+  - **“text Mom saying I'm running late”** — composes a message and opens your texting app (in the Android app build it sends directly after you confirm with **“yes, send it”**)
   - **“tell Dave I'll call him tonight”** — same, no “saying” needed
   - **“read my messages”** — reads your recent texts aloud (Android app build)
   - **“share that”** — shares the last reply to any app via the system share sheet
@@ -20,6 +20,9 @@ Single-file web app + an optional native Android wrapper. No build step for the 
 - **Connect to other apps** — send by **SMS, WhatsApp, email, or the share sheet** (pick your default in Settings → Connect apps). Add `…on whatsapp` / `…by email` to any message to override.
 - **Receive shared text** — share text from any Android app *into* VoiceLoop and it gets read aloud (Web Share Target).
 - **Keep screen awake** — holds a wake lock so the loop keeps running while you're listening.
+- **Type instead of talk** — tap ⌨︎ for a text bar (auto-appears when there's no mic or no speech support, e.g. Firefox). Typed “text Mom saying hi” works too.
+- **One-tap install** — an ⬇ Install button appears when the browser allows it; no digging through menus.
+- **Conversation memory** — your chat is restored when you reopen the app (“new chat” clears it).
 - **Auto-send on pause** (optional) — great for quick back-and-forth
 - **Short spoken replies mode** — keeps answers conversational and brief (perfect for TTS)
 - **Any voice + speed** in settings (uses your device's system voices)

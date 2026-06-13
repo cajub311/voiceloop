@@ -4,10 +4,13 @@
   These entries must be MERGED into the manifest that Capacitor generates at:
       native/android/app/src/main/AndroidManifest.xml
 
-  This file is NOT auto-applied. After `npx cap add android`, open that generated
-  manifest and copy the blocks below into the matching sections (<manifest> for
-  the permissions, <application> for the service + receiver). Keep the existing
-  Capacitor entries intact.
+  `native/setup.sh` merges this file into that generated manifest automatically
+  (and idempotently). If you set things up by hand instead: after
+  `npx cap add android`, open the generated manifest and copy the blocks below
+  into the matching sections (<manifest> for the permissions, <application> for
+  the service + receiver). Keep the existing Capacitor entries intact.
+  NOTE for setup.sh: entries inside XML comments (like the optional
+  RECEIVE_BOOT_COMPLETED below) are intentionally NOT merged.
 
   The permissions are what actually unlock "read/send texts with the phone locked":
     READ_SMS    -> listMessages() / reading the inbox

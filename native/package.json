@@ -6,6 +6,10 @@
   "type": "module",
   "scripts": {
     "//": "These scripts assume you run them from inside the native/ directory.",
+    "setup": "bash setup.sh",
+    "build:apk": "cd android && ./gradlew assembleDebug",
+    "build:release": "cd android && ./gradlew assembleRelease",
+    "install:device": "adb install -r android/app/build/outputs/apk/debug/app-debug.apk",
     "cap:add": "cap add android",
     "cap:sync": "cap sync android",
     "cap:open": "cap open android",
